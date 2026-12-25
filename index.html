@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Skyslab</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#0b0f24;color:#eef4ff;font-family:"Trebuchet MS",system-ui,sans-serif;user-select:none;-webkit-user-select:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hud{position:fixed;left:16px;top:calc(14px + env(safe-area-inset-top));pointer-events:none;text-shadow:0 2px 8px #000}
+#score{font:700 56px/1 ui-monospace,Consolas,monospace}
+#streak{font-size:15px;color:#7dffd4;min-height:20px;letter-spacing:.1em}
+#top{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top));display:flex;gap:8px;align-items:center}
+button{font:inherit;font-weight:700;color:#eef4ff;background:#1b2350;border:2px solid #5ce1ff;border-radius:6px;padding:10px 16px;cursor:pointer;box-shadow:0 0 10px #5ce1ff44}
+button:disabled{opacity:.4;cursor:default}
+button.main{background:#5ce1ff;color:#08102a;font-size:20px;padding:14px 40px}
+#gems{font-weight:700;color:#ffe06b;text-shadow:0 2px 6px #000}
+.screen{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:flex-end;gap:12px;padding:20px 16px calc(36px + env(safe-area-inset-bottom));text-align:center;text-shadow:0 2px 8px #000}
+.screen.on{display:flex}
+h1{font:900 52px/1 ui-monospace,Consolas,monospace;letter-spacing:.14em;color:#5ce1ff;margin-bottom:auto;margin-top:12vh}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+#panel{justify-content:center;background:#070a1cee;z-index:5}
+#box{width:min(440px,100%);max-height:80vh;overflow:auto;display:flex;flex-direction:column;gap:8px;touch-action:pan-y}
+.item{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#151c40;border-radius:6px;padding:10px 12px;text-align:left}
+.sw{display:inline-block;width:14px;height:22px}
+small{color:#9fb0e0}
+textarea{width:100%;height:80px;background:#151c40;color:#eef4ff;border:1px solid #5ce1ff;border-radius:6px;padding:8px;user-select:text;-webkit-user-select:text}
+#toast{position:fixed;left:50%;top:18%;transform:translateX(-50%);background:#ffe06b;color:#1a1400;padding:8px 14px;border-radius:6px;font-weight:700;opacity:0;transition:opacity .3s;pointer-events:none;z-index:9;white-space:nowrap}
+</style>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b0f24">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud"><div id="score"></div><div id="streak"></div></div>
+<div id="top"><span id="gems"></span><button id="pauseBtn" aria-label="Pause">II</button></div>
+
+<div class="screen" id="menu">
+  <h1>SKYSLAB</h1>
+  <div id="best"></div>
+  <button class="main" data-a="play">BUILD</button>
+  <div class="row">
+    <button data-a="shop">Skins</button><button data-a="missions">Missions</button>
+    <button data-a="scores">Scores</button><button data-a="settings">Settings</button>
+  </div>
+  <small>Tap, click or press Space to drop a slab</small>
+</div>
+<div class="screen" id="over">
+  <div id="result"></div>
+  <button id="revive" data-a="revive"></button>
+  <button class="main" data-a="play">AGAIN</button>
+  <button data-a="home">Menu</button>
+</div>
+<div class="screen" id="pause">
+  <button class="main" data-a="resume">RESUME</button>
+  <button data-a="home">End run</button>
+</div>
+<div class="screen" id="panel"><div id="box"></div><button data-a="close">Back</button></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d");
+
+/* ---------- tuning ---------- */
+const SIZE = 100, H = 20, RANGE = 150;
+const PERFECT = 3.2;       // how far off still counts as perfect
+const GROW_AT = 8;         // perfects in a row before the slab regrows
+const GROW_BY = 7;
+const REVIVE_COST = 30;
+const speedFor = n => Math.min(105 + n * 3, 265);
+
+/* ---------- skins ---------- */
+const SKINS = [
+  {id:"neon",   name:"Neon dusk",  cost:0,   hue:n=>(185+n*7)%360,  s:80, l:58, sky:["#090d24","#34205c"]},
+  {id:"ember",  name:"Foundry",    cost:60,  hue:n=>8+Math.abs((n*4)%80-40), s:90, l:55, sky:["#140807","#4a1a10"]},
+  {id:"circuit",name:"Circuit",    cost:120, hue:n=>135+(n%3)*10,   s:65, l:40, sky:["#03120c","#0c3a2a"]},
+  {id:"steel",  name:"Gunmetal",   cost:200, hue:n=>215,            s:12, l:56, sky:["#101318","#39424f"]},
+  {id:"candy",  name:"Bubblegum",  cost:320, hue:n=>n%2?325:190,    s:85, l:66, sky:["#2a1240","#80406e"]},
+  {id:"gold",   name:"Bullion",    cost:500, hue:n=>44+(n%4)*2,     s:90, l:54, sky:["#0d0b05","#3b2f0c"]}
+];
+
+/* ---------- save ---------- */
+const KEY = "skyslab.v1";
+const fresh = () => ({best:0,gems:0,owned:["neon"],skin:"neon",sound:true,vibe:true,scores:[],
+  stats:{games:0,blocks:0,perfects:0,bestStreak:0},day:"",missions:[]});
+function clean(d){
+  const f = fresh(), num = v => Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  if(!d || typeof d !== "object") return f;
+  f.best = num(d.best); f.gems = num(d.gems);
+  if(Array.isArray(d.owned)) f.owned = SKINS.map(s=>s.id).filter(id=>id==="neon"||d.owned.includes(id));
+  if(f.owned.includes(d.skin)) f.skin = d.skin;
+  f.sound = d.sound !== false; f.vibe = d.vibe !== false;
+  if(Array.isArray(d.scores)) f.scores = d.scores.filter(x=>x&&Number.isFinite(x.s))
+    .map(x=>({s:num(x.s),d:String(x.d).replace(/[^0-9-]/g,"")})).slice(0,10);
+  for(const k in f.stats) f.stats[k] = num(d.stats && d.stats[k]);
+  if(Array.isArray(d.missions) && d.missions.every(m=>m && POOL[m.t])){
+    f.day = String(d.day);
+    f.missions = d.missions.slice(0,3).map(m=>({t:m.t,goal:num(m.goal),p:num(m.p),reward:num(m.reward),done:!!m.done}));
+  }
+  return f;
+}
+const POOL = {
+  score:  {text:n=>`Reach ${n} in one run`,        goals:[15,25,40], max:true},
+  streak: {text:n=>`Hit ${n} perfects in a row`,   goals:[3,5,8],    max:true},
+  perfect:{text:n=>`Land ${n} perfect drops`,      goals:[10,20,35]},
+  blocks: {text:n=>`Stack ${n} slabs in total`,    goals:[50,100,200]},
+  games:  {text:n=>`Play ${n} runs`,               goals:[3,5,8]}
+};
+let S;
+try{ S = clean(JSON.parse(localStorage.getItem(KEY))); }catch(e){ S = fresh(); }
+let saveWarned = false;
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch(e){ if(!saveWarned){ saveWarned = true; toast("This browser is blocking saves"); } }
+}
+function today(){ const d=new Date(), p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; }
+function rollMissions(){
+  if(S.day === today() && S.missions.length === 3) return;
+  const keys = Object.keys(POOL).sort(()=>Math.random()-.5).slice(0,3);
+  S.day = today();
+  S.missions = keys.map(t=>{ const i = Math.floor(Math.random()*3); return {t,goal:POOL[t].goals[i],p:0,reward:[10,20,35][i],done:false}; });
+  save();
+}
+function progress(type, v){
+  rollMissions();
+  for(const m of S.missions){
+    if(m.t!==type || m.done) continue;
+    m.p = POOL[type].max ? Math.max(m.p,v) : m.p+v;
+    if(m.p >= m.goal){ m.done = true; S.gems += m.reward; toast(`Mission done: +${m.reward} ◆`); }
+  }
+}
+
+/* ---------- audio and buzz ---------- */
+let ac;
+function tone(freq, dur, type="triangle", vol=.18, when=0, to){
+  if(!S.sound) return;
+  try{
+    ac = ac || new (window.AudioContext||window.webkitAudioContext)();
+    if(ac.state==="suspended") ac.resume();
+    const t = ac.currentTime+when, o = ac.createOscillator(), a = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq,t);
+    if(to) o.frequency.exponentialRampToValueAtTime(to,t+dur);
+    a.gain.setValueAtTime(vol,t); a.gain.exponentialRampToValueAtTime(.001,t+dur);
+    o.connect(a).connect(ac.destination); o.start(t); o.stop(t+dur);
+  }catch(e){}
+}
+const STEPS = [0,3,5,7,10];
+function chime(n){
+  const k = Math.min(n-1,14), f = 330*Math.pow(2,(STEPS[k%5]+12*Math.floor(k/5))/12);
+  tone(f,.35); tone(f*2,.25,"sine",.08,.05);
+}
+const buzz = ms => { if(S.vibe && navigator.vibrate) navigator.vibrate(ms); };
+
+/* ---------- game state ---------- */
+let state="menu", stack=[], mover=null, debris=[], sparks=[], flash=null;
+let streak=0, score=0, revived=false, overAt=0, camY=0, scale=1, W=0, Hh=0, clock=0;
+
+function reset(){
+  stack = [{x:0,z:0,w:SIZE,d:SIZE,n:0}];
+  mover = null; debris=[]; sparks=[]; flash=null; streak=0; score=0; revived=false; camY=0;
+}
+function spawn(){
+  const top = stack[stack.length-1], n = stack.length;
+  const axis = n%2 ? "x" : "z";
+  mover = {x:top.x,z:top.z,w:top.w,d:top.d,n,axis,dir:1};
+  mover[axis] = -RANGE;
+}
+function start(){ rollMissions(); reset(); spawn(); show("play"); tone(220,.12,"square",.08); }
+
+function drop(){
+  if(state!=="play" || !mover) return;
+  const top = stack[stack.length-1], a = mover.axis, dim = a==="x"?"w":"d";
+  const size = top[dim], off = mover[a]-top[a];
+  if(size - Math.abs(off) <= 0){ miss(off); return; }
+  const block = {x:top.x,z:top.z,w:top.w,d:top.d,n:mover.n};
+  if(Math.abs(off) <= PERFECT){
+    streak++;
+    if(streak >= GROW_AT && block[dim] < SIZE){
+      const add = Math.min(GROW_BY, SIZE-block[dim]);
+      block[dim] += add;
+      block[a] -= Math.sign(block[a]) * Math.min(add/2, Math.abs(block[a]));
+      tone(180,.3,"sawtooth",.08,0,520);
+    }
+    S.gems++; S.stats.perfects++;
+    S.stats.bestStreak = Math.max(S.stats.bestStreak,streak);
+    flash = {b:block,t:0,power:Math.min(streak,8)};
+    burst(block, 8+Math.min(streak,8)*3);
+    chime(streak); buzz(15);
+    progress("perfect",1); progress("streak",streak);
+  } else {
+    streak = 0;
+    block[dim] = size - Math.abs(off);
+    block[a] = top[a] + off/2;
+    const bit = {x:block.x,z:block.z,w:block.w,d:block.d,n:block.n};
+    bit[dim] = Math.abs(off);
+    bit[a] = block[a] + Math.sign(off)*size/2;
+    fall(bit, Math.sign(off), a);
+    tone(150,.12,"square",.12,0,70); buzz(30);
+  }
+  stack.push(block);
+  score++; S.stats.blocks++;
+  if(score%10===0){ S.gems+=2; toast(`Floor ${score}: +2 ◆`); }
+  progress("blocks",1); progress("score",score);
+  save(); spawn(); hud();
+}
+function fall(b, side, axis){ debris.push({...b,y:b.n*H,vy:0,drift:side*35,axis,side,age:0}); }
+function miss(off){
+  fall(mover, Math.sign(off)||1, mover.axis);
+  mover = null; streak = 0; overAt = performance.now();
+  tone(260,.6,"sawtooth",.15,0,45); buzz([60,40,120]);
+  endRecord(); show("over");
+}
+let record = null;   // this run's scoreboard entry, updated if revived
+function endRecord(){
+  if(!record){
+    S.stats.games++; progress("games",1);
+    record = {s:score,d:today()};
+  }
+  record.s = score;
+  if(score>0 && !S.scores.includes(record)) S.scores.push(record);
+  const isBest = score > S.best;
+  S.best = Math.max(S.best,score);
+  S.scores.sort((a,b)=>b.s-a.s); S.scores = S.scores.slice(0,10);
+  $("result").innerHTML = `<div style="font-size:30px;font-weight:700">${isBest?"NEW BEST!":"RUN OVER"}</div><small>Best ${S.best}</small>`;
+  save();
+}
+function revive(){
+  if(revived || S.gems < REVIVE_COST) return;
+  S.gems -= REVIVE_COST; revived = true; save();
+  debris = []; spawn(); show("play");
+}
+function burst(b, count){
+  for(let i=0;i<count;i++){
+    const e = Math.floor(Math.random()*4), r = Math.random()-.5;
+    const x = b.x + (e<2 ? r*b.w : (e===2?-1:1)*b.w/2);
+    const z = b.z + (e>=2 ? r*b.d : (e===0?-1:1)*b.d/2);
+    sparks.push({x,z,y:b.n*H+H,vx:(x-b.x)*(.5+Math.random()),vz:(z-b.z)*(.5+Math.random()),vy:30+Math.random()*80,life:1});
+  }
+}
+
+/* ---------- drawing ---------- */
+function resize(){
+  const r = Math.min(devicePixelRatio||1,2);
+  W = innerWidth; Hh = innerHeight;
+  cv.width = W*r; cv.height = Hh*r; g.setTransform(r,0,0,r,0,0);
+}
+const skin = () => SKINS.find(s=>s.id===S.skin) || SKINS[0];
+const P = (x,y,z) => [W/2 + (x-z)*.866*scale, Hh*.56 + ((x+z)*.5 - (y-camY))*scale];
+function face(pts, fill, edge){
+  g.beginPath(); pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1])); g.closePath();
+  g.fillStyle = fill; g.fill();
+  g.strokeStyle = edge; g.lineWidth = Math.max(1,scale*.9); g.stroke();
+}
+function box(b, y, h=H){
+  const k = skin(), hue = k.hue(b.n);
+  const x0=b.x-b.w/2, x1=b.x+b.w/2, z0=b.z-b.d/2, z1=b.z+b.d/2, t=y+h;
+  const c = l => `hsl(${hue} ${k.s}% ${l}%)`, edge = c(Math.min(k.l+28,92));
+  face([P(x0,t,z1),P(x1,t,z1),P(x1,y,z1),P(x0,y,z1)], c(k.l*.55), edge);
+  face([P(x1,t,z0),P(x1,t,z1),P(x1,y,z1),P(x1,y,z0)], c(k.l*.36), edge);
+  face([P(x0,t,z0),P(x1,t,z0),P(x1,t,z1),P(x0,t,z1)], c(k.l), edge);
+}
+const stars = Array.from({length:90},()=>[Math.random(),Math.random(),Math.random()*1.6+.4]);
+function draw(){
+  const k = skin(), sky = g.createLinearGradient(0,0,0,Hh);
+  sky.addColorStop(0,k.sky[0]); sky.addColorStop(1,k.sky[1]);
+  g.fillStyle = sky; g.fillRect(0,0,W,Hh);
+  g.fillStyle = "#fff";
+  for(const [sx,sy,r] of stars){
+    g.globalAlpha = .25+.25*Math.sin(clock*1.5+sx*40);
+    g.fillRect(sx*W, ((sy*Hh + camY*r*.25)%Hh), r, r);
+  }
+  g.globalAlpha = 1;
+  for(const d of debris) if(d.side<0) box(d,d.y);
+  box(stack[0], -400, 400+H);
+  for(let i=1;i<stack.length;i++){
+    const b = stack[i];
+    if(P(b.x,b.n*H,b.z)[1] < Hh+150*scale) box(b,b.n*H);
+  }
+  if(mover) box(mover, mover.n*H);
+  for(const d of debris) if(d.side>0) box(d,d.y);
+  if(flash){
+    const b = flash.b, grow = flash.t*(14+flash.power*5), y = b.n*H+H;
+    g.globalAlpha = Math.max(0,1-flash.t*1.6);
+    g.shadowColor = "#7dffd4"; g.shadowBlur = 18; g.strokeStyle = "#d8fff3"; g.lineWidth = 2+flash.power*.5;
+    const x0=b.x-b.w/2-grow, x1=b.x+b.w/2+grow, z0=b.z-b.d/2-grow, z1=b.z+b.d/2+grow, L=18;
+    for(const [cx,cz,dx,dz] of [[x0,z0,1,1],[x1,z0,-1,1],[x1,z1,-1,-1],[x0,z1,1,-1]]){
+      const a=P(cx+dx*L,y,cz), m=P(cx,y,cz), c=P(cx,y,cz+dz*L);
+      g.beginPath(); g.moveTo(...a); g.lineTo(...m); g.lineTo(...c); g.stroke();
+    }
+    g.shadowBlur = 0; g.globalAlpha = 1;
+  }
+  g.fillStyle = "#d8fff3";
+  for(const p of sparks){ g.globalAlpha = Math.max(0,p.life); const q=P(p.x,p.y,p.z); g.fillRect(q[0]-2,q[1]-2,3.5,3.5); }
+  g.globalAlpha = 1;
+}
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function update(dt){
+  clock += dt;
+  if(mover && state==="play"){
+    const a = mover.axis;
+    mover[a] += mover.dir*speedFor(score)*dt;
+    if(mover[a] >= RANGE){ mover[a]=RANGE; mover.dir=-1; }
+    if(mover[a] <= -RANGE){ mover[a]=-RANGE; mover.dir=1; }
+  }
+  for(const d of debris){ d.age+=dt; d.vy-=520*dt; d.y+=d.vy*dt; d[d.axis]+=d.drift*dt; }
+  debris = debris.filter(d=>d.age<2.5);
+  for(const p of sparks){ p.life-=dt*1.4; p.vy-=220*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.z+=p.vz*dt; }
+  sparks = sparks.filter(p=>p.life>0);
+  if(flash && (flash.t+=dt) > .7) flash = null;
+
+  const base = Math.min(W/300, Hh/520), tall = stack.length*H;
+  let ts = base, ty = tall-H;
+  if(state==="over"){ ts = Math.min(base, Hh*.4/(tall+130)); ty = tall/2 - Hh*.2/ts; }
+  const e = 1-Math.pow(.01,dt);
+  scale += (ts-scale)*e; camY += (ty-camY)*e;
+}
+function frame(now){
+  const dt = Math.min((now-last)/1000, .05); last = now;
+  if(state!=="pause") update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+/* ---------- interface ---------- */
+function hud(){
+  const run = state!=="menu";
+  $("score").textContent = run ? score : "";
+  $("streak").textContent = run && streak>1 ? `PERFECT ×${streak}` : "";
+  $("gems").textContent = `◆ ${S.gems}`;
+  $("best").textContent = `Best ${S.best}`;
+  $("pauseBtn").style.display = state==="play" ? "" : "none";
+}
+function show(name){
+  state = name;
+  for(const id of ["menu","over","pause"]) $(id).classList.toggle("on", id===name);
+  $("panel").classList.remove("on");
+  if(name==="over"){
+    const r = $("revive");
+    r.style.display = revived ? "none" : "";
+    r.textContent = `Keep building (◆ ${REVIVE_COST})`;
+    r.disabled = S.gems < REVIVE_COST;
+  }
+  hud();
+}
+let toastT;
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.style.opacity = 1;
+  clearTimeout(toastT); toastT = setTimeout(()=>t.style.opacity=0, 1800);
+}
+let panelName = "";
+function panel(name){
+  panelName = name; rollMissions();
+  let h = "";
+  if(name==="shop"){
+    h = `<h2>Skins</h2><div>◆ ${S.gems}</div>` + SKINS.map(k=>{
+      const own = S.owned.includes(k.id), on = S.skin===k.id;
+      const sw = [0,3,6,9,12].map(n=>`<span class="sw" style="background:hsl(${k.hue(n)} ${k.s}% ${k.l}%)"></span>`).join("");
+      return `<div class="item"><div>${k.name}<br>${sw}</div><button data-a="skin" data-id="${k.id}" ${on||(!own&&S.gems<k.cost)?"disabled":""}>${on?"In use":own?"Use":"◆ "+k.cost}</button></div>`;
+    }).join("");
+  }
+  if(name==="missions") h = `<h2>Daily missions</h2>` + S.missions.map(m=>
+    `<div class="item"><div>${POOL[m.t].text(m.goal)}<br><small>${Math.min(m.p,m.goal)} / ${m.goal}</small></div><b>${m.done?"✔":"◆ "+m.reward}</b></div>`).join("") + `<small>New ones each day</small>`;
+  if(name==="scores"){
+    const t = S.stats;
+    h = `<h2>Top runs</h2>` + (S.scores.length ? S.scores.map((r,i)=>`<div class="item"><span>${i+1}. <b>${r.s}</b></span><small>${r.d}</small></div>`).join("") : "<small>No runs yet</small>")
+      + `<div class="item"><div><small>Runs ${t.games} · Slabs ${t.blocks}<br>Perfects ${t.perfects} · Longest streak ${t.bestStreak}</small></div></div>`;
+  }
+  if(name==="settings") h = `<h2>Settings</h2>
+    <button data-a="sound">Sound: ${S.sound?"on":"off"}</button>
+    <button data-a="vibe">Vibration: ${S.vibe?"on":"off"}</button>
+    <small>Backup code (copy to keep, or paste one and press Load)</small>
+    <textarea id="code" spellcheck="false">${btoa(JSON.stringify(S))}</textarea>
+    <button data-a="load">Load code</button>
+    <button data-a="wipe">Erase all progress</button>`;
+  $("box").innerHTML = h;
+  $("panel").classList.add("on");
+}
+const actions = {
+  play(){ record=null; start(); },
+  revive, shop:()=>panel("shop"), missions:()=>panel("missions"), scores:()=>panel("scores"), settings:()=>panel("settings"),
+  close(){ $("panel").classList.remove("on"); hud(); },
+  resume(){ show("play"); },
+  home(){
+    if(state==="pause" && score>0){ endRecord(); }
+    record=null; reset(); show("menu");
+  },
+  skin(id){
+    const k = SKINS.find(s=>s.id===id);
+    if(!S.owned.includes(id)){ if(S.gems<k.cost) return; S.gems-=k.cost; S.owned.push(id); }
+    S.skin = id; save(); panel("shop"); hud();
+  },
+  sound(){ S.sound=!S.sound; save(); panel("settings"); },
+  vibe(){ S.vibe=!S.vibe; save(); panel("settings"); },
+  load(){
+    try{
+      const d = JSON.parse(atob($("code").value.trim()));
+      if(!d || typeof d.best!=="number") throw 0;
+      S = clean(d); save(); hud(); panel("settings"); toast("Progress loaded");
+    }catch(e){ toast("That code isn't valid"); }
+  },
+  wipe(){ if(confirm("Erase all progress?")){ S=fresh(); rollMissions(); save(); hud(); panel("settings"); } }
+};
+document.addEventListener("click", e=>{
+  const b = e.target.closest("button[data-a]");
+  if(!b) return;
+  // ignore stray taps right after a miss
+  if(state==="over" && performance.now()-overAt < 600) return;
+  b.blur(); actions[b.dataset.a](b.dataset.id);
+});
+$("pauseBtn").addEventListener("click", ()=>{ $("pauseBtn").blur(); if(state==="play") show("pause"); });
+cv.addEventListener("pointerdown", e=>{ e.preventDefault(); drop(); });
+addEventListener("keydown", e=>{
+  if(e.target.tagName==="TEXTAREA") return;
+  if(e.code==="Escape"){
+    if($("panel").classList.contains("on")) actions.close();
+    else if(state==="play") show("pause"); else if(state==="pause") show("play");
+  }
+  if(e.code==="Space" || e.code==="Enter"){
+    e.preventDefault();
+    if(e.repeat || $("panel").classList.contains("on")) return;
+    if(state==="play") drop();
+    else if(state==="pause") show("play");
+    else if(state==="menu" || performance.now()-overAt>600) actions.play();
+  }
+});
+document.addEventListener("visibilitychange", ()=>{ if(document.hidden && state==="play") show("pause"); });
+addEventListener("resize", resize);
+
+resize(); reset(); rollMissions(); scale = Math.min(W/300,Hh/520); show("menu");
+requestAnimationFrame(frame);
+</script>
+<script>if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>
+</body>
+</html>
